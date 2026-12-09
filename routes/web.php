@@ -8,7 +8,7 @@ Route::get('/media/{media}',[C::class,'media']);
 Route::middleware('auth')->prefix('api')->group(function(){
  Route::get('/businesses',[C::class,'index']);Route::post('/businesses',[C::class,'create'])->middleware('throttle:15,1');
  Route::get('/businesses/{business}',[C::class,'show']);Route::delete('/businesses/{business}',[C::class,'delete']);
- foreach(['process','identity','fact','save','regenerate','publish','unpublish','upload'] as $action)Route::post('/businesses/{business}/'.$action,[C::class,$action])->middleware('throttle:30,1');
+ foreach(['process','identity','fact','save','brief','regenerate','publish','unpublish','upload'] as $action)Route::post('/businesses/{business}/'.$action,[C::class,$action])->middleware('throttle:30,1');
  Route::post('/businesses/{business}/conflicts/{conflict}',[C::class,'resolve']);
  Route::post('/businesses/{business}/sources/{source}',[C::class,'source']);Route::delete('/businesses/{business}/sources/{source}',[C::class,'removeSource']);
 });

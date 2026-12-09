@@ -15,25 +15,27 @@ class WebResearchService
         }
 
         $provider = config('services.search.provider', 'gemini');
-        if ($provider === 'gemini') {
-            return app(GeminiService::class)->request(
-                'Search the web for this business. Identify distinct plausible matches, never merge identities. Include source links and addresses for each. User input: '.json_encode([
-                    'name' => $business->name,
-                    'city' => $business->city,
-                    'description' => $business->description,
-                    'known_facts' => $business->facts()->get(['fact_key', 'value_json']),
-                ]), [], true
-            );
-        }
-
-        if ($provider !== 'brave') {
+        if (! in_array($provider, ['gemini', 'brave'], true)) {
             throw new RuntimeException('Unsupported SEARCH_PROVIDER. Choose gemini or brave.');
         }
         $key = config('services.search.key');
-        if (! $key) {
-            throw new RuntimeException('Brave Search needs SEARCH_API_KEY in .env.');
+        if ($provider === 'gemini' || ($provider === 'brave' && ! $key)) {
+            try {
+                return app(GeminiService::class)->request(
+                    'Search the web for this business. Identify distinct plausible matches, never merge identities. Include source links and addresses for each. User input: '.json_encode([
+                        'name' => $business->name,
+                        'city' => $business->city,
+                        'description' => $business->description,
+                        'known_facts' => $business->facts()->get(['fact_key', 'value_json']),
+                    ]), [], true
+                );
+            } catch (RuntimeException $e) {
+                if ($provider === 'brave' && ! $key) {
+                    throw new RuntimeException('Web search could not run: Brave has no SEARCH_API_KEY and Gemini grounding is unavailable. Add a Brave key or retry Gemini search later.', 0, $e);
+                }
+                throw $e;
+            }
         }
-
         $response = Http::withHeaders([
             'X-Subscription-Token' => $key,
             'Accept' => 'application/json',

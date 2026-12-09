@@ -2,7 +2,7 @@
 namespace App\Http\Controllers;
 use App\Models\{User,Business,Source,Website,Media};
 use App\Jobs\ProcessBusiness;
-use App\Services\{FactService,ContentService,GeminiService};
+use App\Services\{FactService,ContentService,GeminiService,DesignBriefService};
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\{Auth,DB,Gate,Storage,Hash};
 use Illuminate\Validation\ValidationException;
@@ -18,13 +18,19 @@ class AppController {
  }
  public function index(){return Business::where('user_id',Auth::id())->with('website')->latest('updated_at')->get();}
  public function create(Request $r){
-  $v=$r->validate(['name'=>'nullable|string|max:150','city'=>'nullable|string|max:150','description'=>'nullable|string|max:10000','urls'=>'nullable|array|max:10','urls.*'=>'required|url:http,https|max:2000','files'=>'nullable|array|max:10','files.*'=>'file|max:10240|mimes:pdf,csv,txt,jpg,jpeg,png,webp']);
+  $v=$r->validate(['name'=>'nullable|string|max:150','city'=>'nullable|string|max:150','description'=>'nullable|string|max:10000','site_mode'=>'nullable|in:business,creative','urls'=>'nullable|array|max:10','urls.*'=>'required|url:http,https|max:2000','files'=>'nullable|array|max:10','files.*'=>'file|max:10240|mimes:pdf,csv,txt,jpg,jpeg,png,webp']);
+  if(($v['site_mode']??'business')==='creative'&&empty(trim($v['description']??'')))throw ValidationException::withMessages(['description'=>'Describe the website you want to create.']);
   if(!array_filter([$v['name']??null,$v['description']??null,$v['urls']??null,$r->file('files')]))throw ValidationException::withMessages(['name'=>'Add business details, a link, or a file to get started.']);
   $b=DB::transaction(function()use($v,$r){
-   $b=Business::create(['user_id'=>Auth::id(),'name'=>$v['name']??null,'city'=>$v['city']??null,'description'=>$v['description']??null]);
-   $text=collect($v)->only(['name','city','description'])->filter()->toJson();
+   $briefService=app(DesignBriefService::class);
+   $input=$v['description']??null;
+   $creative=($v['site_mode']??'business')==='creative';
+   $isBrief=$creative||$briefService->isDesignInstruction($input);
+   $reference=$isBrief?$briefService->referenceUrl($input):null;
+   $b=Business::create(['user_id'=>Auth::id(),'name'=>$v['name']??null,'city'=>$v['city']??null,'description'=>$isBrief?null:$input,'metadata_json'=>$isBrief?['site_mode'=>$creative?'creative':'business','design_brief'=>$input,'design_reference_url'=>$reference,'skip_research'=>$creative]:['site_mode'=>'business']]);
+   $text=collect(['name'=>$v['name']??null,'city'=>$v['city']??null,'description'=>$isBrief?null:$input])->filter()->toJson();
    if($text!=='[]'&&$text!=='{}')$b->sources()->create(['type'=>'text','extracted_content'=>$text]);
-   foreach($v['urls']??[] as $url)$b->sources()->create(['type'=>'url','url'=>$url]);
+   foreach($v['urls']??[] as $url)if(rtrim($url,'/')!==rtrim($reference??'','/'))$b->sources()->create(['type'=>'url','url'=>$url]);
    foreach($r->file('files',[]) as $file){$path=$file->store('sources/'.$b->id);$b->sources()->create(['type'=>'file','file_path'=>$path,'metadata_json'=>['name'=>$file->getClientOriginalName(),'mime'=>$file->getMimeType()]]);if(str_starts_with($file->getMimeType(),'image/'))$b->media()->create(['storage_path'=>$path,'mime_type'=>$file->getMimeType(),'alt_text'=>$file->getClientOriginalName()]);}
    return $b;
   });return response()->json($b,201);
@@ -35,7 +41,7 @@ class AppController {
    if($operation==='generate'){
     abort_if($b->conflicts()->where('status','OPEN')->exists(),422,'Resolve all conflicts first.');
     abort_if($b->facts()->whereIn('status',['EXTRACTED','CONFLICTING'])->exists(),422,'Confirm or reject every fact first.');
-    abort_unless($b->facts()->where('status','CONFIRMED')->where('fact_key','name')->exists(),422,'Confirm the business name before generating.');
+    if(($b->metadata_json['site_mode']??'business')!=='creative')abort_unless($b->facts()->where('status','CONFIRMED')->where('fact_key','name')->exists(),422,'Confirm the business name before generating.');
     abort_if(!empty($b->metadata_json['candidates'])&&!$b->selected_identity_json,422,'Select the correct business first.');
     abort_if(!empty($b->metadata_json['research_error'])&&!($b->metadata_json['skip_research']??false),422,'Retry research or explicitly continue with your own sources.');
    }
@@ -62,13 +68,39 @@ class AppController {
  }
  public function source(Request $r,Business $business,int $source){$this->own($business);abort_if(in_array($business->workflow_status,['RESEARCHING','GENERATING']),409,'Wait for processing to finish.');$s=$business->sources()->findOrFail($source);$s->update(['status'=>'Pending','error_message'=>null]);return ['ok'=>true];}
  public function removeSource(Business $business,int $source){$this->own($business);abort_if(in_array($business->workflow_status,['RESEARCHING','GENERATING']),409,'Wait for processing to finish.');$s=$business->sources()->findOrFail($source);$path=$s->file_path;foreach($business->facts as $fact){$evidence=array_values(array_filter($fact->evidence_json??[],fn($e)=>($e['source_id']??null)!=$s->id));if(!$evidence)$fact->delete();else $fact->update(['evidence_json'=>$evidence]);}$s->delete();if($path)Storage::delete($path);app(FactService::class)->detect($business);return ['ok'=>true];}
+ public function brief(Request $r,Business $business){$this->own($business);$v=$r->validate(['design_brief'=>'required|string|max:10000']);
+  abort_if(in_array($business->workflow_status,['RESEARCHING','GENERATING']),409,'Wait for processing to finish.');
+  $service=app(DesignBriefService::class);$reference=$service->referenceUrl($v['design_brief']);
+  DB::transaction(function()use($business,$v,$reference,$service){
+   $meta=$business->metadata_json??[];$meta['design_brief']=$v['design_brief'];$meta['design_reference_url']=$reference;
+   $business->update(['metadata_json'=>$meta,'description'=>$service->isDesignInstruction($business->description)?null:$business->description]);
+   foreach($business->facts as $fact)if($service->isContaminatedFact($business,$fact->fact_key,(string)($fact->value_json['value']??'')))$fact->update(['status'=>'REJECTED']);
+   app(FactService::class)->detect($business);
+   if($website=$business->website()->first()){
+    $draft=$website->draft_content_json;
+    $draft=app(ContentService::class)->prepareGenerated($draft,$business);
+    $website->update(['draft_content_json'=>$draft,'revision'=>$website->revision+1]);
+   }
+  });return ['ok'=>true];
+ }
  public function save(Request $r,Business $business){$this->own($business);$v=$r->validate(['content'=>'required|array','revision'=>'required|integer','confirm_claims'=>'accepted']);$content=app(ContentService::class)->validate($v['content'],$business);
   DB::transaction(function()use($business,$v,$content){$w=$business->website()->lockForUpdate()->firstOrFail();abort_unless($w->revision===$v['revision'],409,'This draft changed in another window. Reload before saving.');$w->update(['draft_content_json'=>$content,'revision'=>$w->revision+1]);});return $business->website()->first();
  }
  public function regenerate(Request $r,Business $business){$this->own($business);$v=$r->validate(['section'=>'required|array','instruction'=>'required|string|max:2000','theme'=>'required|array']);$w=$business->website()->firstOrFail();
-  $draft=$w->draft_content_json;$draft['theme']=$v['theme'];$draft['sections']=[$v['section']];app(ContentService::class)->validate($draft,$business);
-  $result=app(GeminiService::class)->request('Regenerate only this section. Return {"section":{...}} with identical id and type. Preserve facts. Instructions: '.$v['instruction'].' Section: '.json_encode($v['section']).' Theme: '.json_encode($v['theme']).' Confirmed facts: '.json_encode(app(FactService::class)->accepted($business)));
-  $section=$result['section']??[];abort_unless(($section['id']??null)===$v['section']['id']&&($section['type']??null)===$v['section']['type'],422,'AI changed the section identity; retry.');$draft['sections']=[$section];app(ContentService::class)->validate($draft,$business);return ['section'=>$section];
+  $draft=$w->draft_content_json;$draft['theme']=$v['theme'];
+  $matches=array_values(array_filter($draft['sections'],fn($section)=>$section['id']===($v['section']['id']??null)));
+  abort_unless(count($matches)===1&&$matches[0]['type']===($v['section']['type']??null),422,'The selected section changed. Refresh the editor.');
+  $result=app(GeminiService::class)->request('Regenerate only this section. Return JSON {"section":{"id":"same id","type":"same type","variant":"split|centered|grid","content":{"heading":"...","description":"...","buttonText":"","buttonLink":"","items":[]},"factRefs":[],"mediaRefs":[]}}. Include factRefs and mediaRefs arrays even when empty. Keep only claims supported by confirmed facts. Do not copy design instructions into page copy. Instructions: '.$v['instruction'].' Section: '.json_encode($v['section']).' Theme: '.json_encode($v['theme']).' Confirmed facts: '.json_encode(app(FactService::class)->accepted($business)));
+  $section=$result['section']??[];
+  abort_unless(is_array($section),422,'AI returned an invalid section. Retry.');
+  $section['id']=$section['id']??$matches[0]['id'];$section['type']=$section['type']??$matches[0]['type'];
+  abort_unless($section['id']===$matches[0]['id']&&$section['type']===$matches[0]['type'],422,'AI changed the section identity; retry.');
+  $section['variant']=$section['variant']??$matches[0]['variant'];
+  $section['factRefs']=$section['factRefs']??($matches[0]['factRefs']??[]);
+  $section['mediaRefs']=$section['mediaRefs']??($matches[0]['mediaRefs']??[]);
+  $draft['sections']=array_map(fn($old)=>$old['id']===$section['id']?$section:$old,$draft['sections']);
+  $draft=app(ContentService::class)->validate(app(ContentService::class)->prepareGenerated($draft,$business),$business,$section['id']);
+  $section=current(array_filter($draft['sections'],fn($candidate)=>$candidate['id']===$section['id']));return ['section'=>$section];
  }
  public function publish(Request $r,Business $business){$this->own($business);$r->validate(['revision'=>'required|integer','confirm_claims'=>'accepted']);
   $w=DB::transaction(function()use($business,$r){$w=$business->website()->lockForUpdate()->firstOrFail();abort_unless($w->revision===$r->integer('revision'),409,'Save your latest draft before publishing.');abort_if($business->conflicts()->where('status','OPEN')->exists(),422,'Resolve conflicts before publishing.');$content=app(ContentService::class)->validate($w->draft_content_json,$business);$snapshot=['content'=>$content,'facts'=>app(FactService::class)->accepted($business)];$w->update(['published_content_json'=>$snapshot,'publication_status'=>'published','published_at'=>now()]);return $w;});return ['url'=>rtrim(config('app.url'),'/').'/site/'.$w->slug];

@@ -1,0 +1,8 @@
+{$SITE_DOMAIN} {
+    root * /srv/public
+    encode zstd gzip
+    php_fastcgi app:9000 {
+        root /var/www/html/public
+    }
+    file_server
+}

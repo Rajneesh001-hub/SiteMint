@@ -6,6 +6,8 @@
 /storage/app/private/*
 /storage/framework/sessions/*
 /storage/framework/views/*
+/storage/framework/testing/
+/storage/framework/cache/data/
 /bootstrap/cache/*.php
 .DS_Store
 .phpunit.result.cache

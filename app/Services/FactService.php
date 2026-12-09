@@ -23,5 +23,5 @@ class FactService {
    $business->conflicts()->create(['fact_key'=>$key,'candidate_values_json'=>$facts->map(fn($f)=>['id'=>$f->id,'value'=>$f->value_json['value'],'evidence'=>$f->evidence_json])->values()->all(),'question'=>'Which '.$key.' should appear on your website?']);
   }
  }
- public function accepted(Business $b):array{return $b->facts()->where('status','CONFIRMED')->get()->map(fn($f)=>['id'=>$f->id,'key'=>$f->fact_key,'value'=>$f->value_json['value']])->all();}
+ public function accepted(Business $b):array{return $b->facts()->where('status','CONFIRMED')->get()->reject(fn($f)=>app(DesignBriefService::class)->isContaminatedFact($b,$f->fact_key,(string)($f->value_json['value']??'')))->map(fn($f)=>['id'=>$f->id,'key'=>$f->fact_key,'value'=>$f->value_json['value']])->values()->all();}
 }

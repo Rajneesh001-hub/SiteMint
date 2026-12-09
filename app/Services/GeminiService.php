@@ -9,10 +9,22 @@ class GeminiService {
   if(!$key || !$model) throw new RuntimeException('Configure GEMINI_API_KEY and GEMINI_MODEL on the server to use AI.');
   $body=['systemInstruction'=>['parts'=>[['text'=>self::RULES]]],'contents'=>[['role'=>'user','parts'=>array_merge([['text'=>$prompt]],$parts)]],'generationConfig'=>['temperature'=>0.2,'maxOutputTokens'=>16000]];
   if($search)$body['tools']=[['google_search'=>(object)[]]]; else $body['generationConfig']['responseMimeType']='application/json';
-  $r=Http::withHeaders(['x-goog-api-key'=>$key])->timeout(100)->connectTimeout(10)->retry(2,1000,throw:false)->post('https://generativelanguage.googleapis.com/v1beta/models/'.rawurlencode($model).':generateContent',$body);
+  $models=[$model];$fallback=config('services.gemini.fallback_model');
+  if(!$search&&$fallback&&$fallback!==$model)$models[]=$fallback;
+  $r=null;
+  foreach($models as $index=>$candidateModel){
+   $attempts=$index===0?2:1;
+   for($attempt=0;$attempt<$attempts;$attempt++){
+    $r=Http::withHeaders(['x-goog-api-key'=>$key])->timeout(55)->connectTimeout(10)->post('https://generativelanguage.googleapis.com/v1beta/models/'.rawurlencode($candidateModel).':generateContent',$body);
+    if(!in_array($r->status(),[502,503,504],true))break 2;
+    if($attempt+1<$attempts)usleep(1500000+random_int(0,500000));
+   }
+   if($index+1<count($models))usleep(2500000+random_int(0,500000));
+  }
   if(!$r->successful()) {
    $status=$r->status(); $apiStatus=$r->json('error.status'); $apiMessage=$r->json('error.message');
    $safeMessage=is_string($apiMessage)?mb_substr(str_replace($key,'[redacted]',$apiMessage),0,300):'';
+   if(in_array($status,[502,503,504],true))throw new RuntimeException('Gemini is temporarily overloaded. SiteMint retried and tried the fallback model. Please retry in a few minutes.');
    throw new RuntimeException('Gemini HTTP '.$status.($apiStatus?' ('.$apiStatus.')':'').': '.($safeMessage?:match($status){429=>'Quota or rate limit reached.',401,403=>'Check API key and model access.',404=>'Configured model unavailable to this key.',default=>'Request failed. Check the model and retry.'}));
   }
   $candidate=$r->json('candidates.0',[]); $text=implode('',array_column($candidate['content']['parts']??[],'text'));

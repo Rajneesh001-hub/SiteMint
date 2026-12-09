@@ -41,7 +41,7 @@ Business facts store original values, normalized values, evidence and status. A 
 
 ## Setup
 
-Requires PHP 8.2+, Composer, MySQL 8+, Node 20+, npm, and a Gemini API key with the chosen model's Search grounding available. Frontend packages and Composer dependencies are installed locally. Laravel 12.76 loads, the production frontend build passes, and the schema migrates on a temporary SQLite database. MySQL is not running in this workspace, so MySQL migrations and the end to end workflow have **not** been verified here.
+Requires PHP 8.2+, Composer, MySQL 8+, Node 20+, npm, and a Gemini API key. Web research uses Gemini grounding or a configured Brave Search API key. Automated feature tests use an in-memory SQLite database; verify MySQL and Gemini against the configured deployment before recording a live demo.
 
 ```bash
 composer install
@@ -54,6 +54,7 @@ php scripts/setup-mysql.php
 php artisan migrate
 php scripts/check-gemini.php
 npm run build
+php scripts/check-app.php
 php artisan serve
 # In another terminal:
 php artisan queue:work database --tries=1 --timeout=540
@@ -61,9 +62,11 @@ php artisan queue:work database --tries=1 --timeout=540
 
 Set `APP_DEBUG=false` in production. Point the web server at `public/`, serve HTTPS, set the production `APP_URL`, run `php artisan migrate --force`, build assets, and keep a queue worker running. Set `SESSION_SECURE_COOKIE=true` under HTTPS. Uploaded files are stored privately in `storage/app/private`.
 
+For a public Docker deployment with MySQL, a worker, and HTTPS, see [docs/deployment.md](docs/deployment.md).
+
 ### Environment
 
-`DB_CONNECTION=mysql`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`: MySQL connection. `QUEUE_CONNECTION=database`: persistent processing. `GEMINI_API_KEY`: server only credential. `GEMINI_MODEL`: model ID with multimodal and grounding support. `APP_URL`: published link base. `SEARCH_PROVIDER=gemini` uses Gemini Search grounding. If its quota is unavailable, set `SEARCH_PROVIDER=brave` and `SEARCH_API_KEY` to a Brave Search API token for real web research. `GOOGLE_PLACES_API_KEY` is reserved for a future Places integration. Never commit `.env`.
+`DB_CONNECTION=mysql`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD`: MySQL connection. `QUEUE_CONNECTION=database`: persistent processing. `GEMINI_API_KEY`: server only credential. `GEMINI_MODEL`: primary model ID. `GEMINI_FALLBACK_MODEL`: text generation fallback used only when the primary model returns a temporary 502/503/504 error; set it to an empty value to disable fallback. `APP_URL`: published link base. `SEARCH_PROVIDER=gemini` uses Gemini Search grounding. With `SEARCH_PROVIDER=brave`, set `SEARCH_API_KEY` to a Brave Search API token; when that key is empty, research attempts Gemini grounding and reports a clear error if its quota is unavailable. `GOOGLE_PLACES_API_KEY` is reserved for a future Places integration. Never commit `.env`.
 
 ## Demo walkthrough
 
@@ -78,4 +81,8 @@ For a conflict demo, use **fictional fixtures entered by you**, such as a PDF li
 
 ## Verification and limitations
 
-`npm run build`, PHP syntax checks, Composer platform checks and a temporary SQLite migration passed. Six Laravel feature tests passed with 22 assertions, covering landing page rendering with database sessions, registration and ownership, conflicting phone resolution, cited Brave Search results, and published snapshot separation. MySQL migration, live Gemini calls, web research and browser testing could not run in the current environment. The installed PHP 8.6 emits one Laravel deprecation notice during PHPUnit. The current frontend uses React with Vite and Laravel JSON routes rather than Inertia; the company's mandatory stack is Laravel/MySQL, and the PDF's more detailed Inertia preference remains unmet. Google Places is not implemented; Gemini grounding and Brave Search are supported. Source removal also removes facts supported only by that source. The editor requires the owner to confirm factual claims they manually add; automated semantic validation of arbitrary free text remains limited to the Gemini generation audit.
+`npm run build`, PHP syntax checks, Composer platform checks and a temporary SQLite migration passed. Ten Laravel feature tests passed with 41 assertions, covering landing page rendering with database sessions, registration and ownership, design brief separation and correction of existing projects, conflicting phone resolution, continuing with owner supplied sources, cited Brave Search results, and published snapshot separation. MySQL migration, live Gemini calls, web research and browser testing could not run in the current environment. The installed PHP 8.6 emits one Laravel deprecation notice during PHPUnit. The current frontend uses React with Vite and Laravel JSON routes rather than Inertia; the company's mandatory stack is Laravel/MySQL, and the PDF's more detailed Inertia preference remains unmet. Google Places is not implemented; Gemini grounding and Brave Search are supported. Source removal also removes facts supported only by that source. The editor requires the owner to confirm factual claims they manually add; automated semantic validation of arbitrary free text remains limited to the Gemini generation audit.
+
+## Design briefs and factual content
+
+Choose **Business website** for a fact-grounded business workflow or **Any website** for a prompt-only, responsive single-page site. The general mode supports hero, about, services, products, gallery, hours, contact, calls to action, features, portfolio, FAQ, team, pricing and blog sections with editable cards. It is for informational sites; complex commerce and multi-page applications remain outside this MVP. A prompt such as “create a warm coffee shop website” is saved as design direction, not a business description. Design reference URLs guide visual choices only; their products, prices and contact details are not copied. In an existing project, open **Design brief**, edit the prompt and choose **Regenerate website**. Add confirmed category, menu items, hours, address, contact details and business photos in **Facts** and **Media** before regenerating if those sections are needed.
