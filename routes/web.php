@@ -4,6 +4,7 @@ use App\Http\Controllers\AppController as C;
 Route::get('/api/session',[C::class,'session']);
 Route::post('/api/auth/{action}',[C::class,'auth'])->whereIn('action',['login','register','logout'])->middleware('throttle:10,1');
 Route::get('/api/public/{slug}',[C::class,'publicData']);
+Route::post('/api/barista',[C::class,'barista'])->middleware('throttle:12,1');
 Route::get('/media/{media}',[C::class,'media']);
 Route::middleware('auth')->prefix('api')->group(function(){
  Route::get('/businesses',[C::class,'index']);Route::post('/businesses',[C::class,'create'])->middleware('throttle:15,1');

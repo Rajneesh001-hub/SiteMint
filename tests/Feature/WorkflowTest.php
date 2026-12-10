@@ -8,6 +8,14 @@ use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 class WorkflowTest extends TestCase {
  use RefreshDatabase;
+ public function test_generated_html_fragment_is_wrapped_as_a_document():void {
+  $files=app(\App\Services\CodeSiteService::class)->validate(['index.html'=>'<main><h1>Roast & Co.</h1></main>','styles.css'=>'body{color:brown}','app.js'=>'document.querySelector("h1");']);
+  $this->assertStringContainsString('<html lang="en">',$files['index.html']);
+  $this->assertStringContainsString('<body><main>',$files['index.html']);
+  $partial=app(\App\Services\CodeSiteService::class)->validate(['index.html'=>'<html><head><title>Roast & Co.</title></head><main>Menu</main>','styles.css'=>'body{color:brown}','app.js'=>'document.querySelector("main");']);
+  $this->assertStringContainsString('<body>',$partial['index.html']);
+  $this->assertStringContainsString('</html>',$partial['index.html']);
+ }
  public function test_landing_page_renders():void { $this->get('/')->assertOk()->assertSee('SiteMint AI'); }
  public function test_database_session_renders_without_php_86_warning_exception():void { config(['session.driver'=>'database']); $this->get('/')->assertOk()->assertSee('SiteMint AI'); }
  public function test_registration_and_business_ownership():void {
@@ -28,7 +36,7 @@ class WorkflowTest extends TestCase {
   $owner=User::create(['name'=>'Owner','email'=>'owner@example.test','password'=>'secret123']);
   $content=['websiteName'=>'Creative Portfolio','theme'=>['primaryColor'=>'#6366F1','backgroundColor'=>'#FFFFFF','textColor'=>'#0F172A','fontFamily'=>'Inter'],'seo'=>['title'=>'Creative Portfolio','description'=>'A portfolio of ideas'],'sections'=>[['id'=>'hero','type'=>'hero','variant'=>'split','content'=>['heading'=>'Ideas in focus','description'=>'A place to explore creative work','items'=>[]],'factRefs'=>[],'mediaRefs'=>[]],['id'=>'features','type'=>'features','variant'=>'grid','content'=>['heading'=>'Explore','description'=>'','items'=>[['title'=>'Selected work','description'=>'Browse the collection']]],'factRefs'=>[],'mediaRefs'=>[]]]];
   $ai=\Mockery::mock(\App\Services\GeminiService::class);
-  $ai->shouldReceive('request')->twice()->andReturn($content,['supported'=>true,'issues'=>[]]);
+  $ai->shouldReceive('request')->times(4)->andReturn(['code'=>'<!doctype html><html><head><title>Creative Portfolio</title></head><body><h1>Demo</h1></body></html>'],['code'=>'body{color:#333}'],['code'=>'document.querySelector("h1");'],['supported'=>true,'issues'=>[]]);
   app()->instance(\App\Services\GeminiService::class,$ai);
   $this->actingAs($owner)->postJson('/api/businesses',['site_mode'=>'creative','description'=>'Build a modern creative portfolio with features.'])->assertCreated();
   $business=Business::firstOrFail();
@@ -36,19 +44,22 @@ class WorkflowTest extends TestCase {
   $this->actingAs($owner)->postJson('/api/businesses/'.$business->id.'/process',['operation'=>'generate'])->assertOk();
   $business->refresh();
   $this->assertSame('READY',$business->workflow_status);
-  $this->assertSame('features',$business->website->draft_content_json['sections'][1]['type']);
+  $this->assertSame('Creative Portfolio',$business->website->draft_content_json['websiteName']);
+  $this->assertArrayHasKey('index.html',$business->website->draft_content_json['files']);
  }
  public function test_generation_normalizes_missing_ai_reference_arrays():void {
   $owner=User::create(['name'=>'Owner','email'=>'owner@example.test','password'=>'secret123']);
-  $content=['websiteName'=>'Coffee Studio','theme'=>['primaryColor'=>'#6B432B','backgroundColor'=>'#FFF9F0','textColor'=>'#2A1A13','fontFamily'=>'Georgia'],'seo'=>['title'=>'Coffee Studio','description'=>'A coffee website'],'sections'=>[['id'=>'hero','type'=>'hero','content'=>['heading'=>'Coffee Studio']],['id'=>'about','type'=>'about','content'=>['heading'=>'About']]]];
+  $content=['websiteName'=>'Coffee Studio','theme'=>['primaryColor'=>'#6B432B','backgroundColor'=>'#FFF9F0','textColor'=>'#2A1A13','fontFamily'=>'Playfair Display'],'seo'=>['title'=>'Coffee Studio','description'=>'A coffee website'],'sections'=>[['id'=>'hero','type'=>'hero','content'=>['heading'=>'Coffee Studio']],['id'=>'about','type'=>'about','content'=>['heading'=>'About']]]];
   $ai=\Mockery::mock(\App\Services\GeminiService::class);
-  $ai->shouldReceive('request')->twice()->andReturn($content,['supported'=>true,'issues'=>[]]);
+  $ai->shouldReceive('request')->times(4)->andReturn(['code'=>'<!doctype html><html><head><title>Coffee Studio</title></head><body><h1>Coffee Studio</h1></body></html>'],['code'=>'body{color:#333}'],['code'=>'document.querySelector("h1");'],['supported'=>true,'issues'=>[]]);
   app()->instance(\App\Services\GeminiService::class,$ai);
   $this->actingAs($owner)->postJson('/api/businesses',['site_mode'=>'creative','description'=>'A fictional coffee shop website concept.'])->assertCreated();
   $business=Business::firstOrFail();
   $this->actingAs($owner)->postJson('/api/businesses/'.$business->id.'/process',['operation'=>'generate'])->assertOk();
   $business->refresh();$this->assertSame('READY',$business->workflow_status);
   $this->assertSame('editorial',$business->website->draft_content_json['design']['style']);
+  $normalized=app(\App\Services\ContentService::class)->prepareGenerated($content,$business);
+  $this->assertSame('Georgia',$normalized['theme']['fontFamily']);
   $this->assertSame('immersive',$business->website->draft_content_json['design']['heroLayout']);
   foreach($business->website->draft_content_json['sections'] as $section){$this->assertSame([],$section['factRefs']);$this->assertSame([],$section['mediaRefs']);$this->assertSame('',$section['content']['description']);$this->assertSame('split',$section['variant']);}
  }
@@ -104,7 +115,7 @@ class WorkflowTest extends TestCase {
   $base=['websiteName'=>'Wave Coffee','theme'=>['primaryColor'=>'#6B432B','backgroundColor'=>'#FFF9F0','textColor'=>'#2A1A13','fontFamily'=>'Georgia'],'seo'=>['title'=>'Wave Coffee','description'=>'Wave Coffee in Kharghar'],'sections'=>[$section('hero','hero','Wave Coffee')]];
   $complete=$base;$complete['sections'][]=$section('about','about','About Wave Coffee');$complete['sections'][]=$section('products','products','Coffee menu');
   $ai=\Mockery::mock(\App\Services\GeminiService::class);
-  $ai->shouldReceive('request')->times(3)->andReturn($base,$complete,['supported'=>true,'issues'=>[]]);
+  $ai->shouldReceive('request')->times(7)->andReturn($base,$complete,['supported'=>true,'issues'=>[]],['code'=>'<!doctype html><html><head></head><body><h1>Demo</h1></body></html>'],['code'=>'body{color:#333}'],['code'=>'document.querySelector("h1");'],['supported'=>true,'issues'=>[]]);
   app()->instance(\App\Services\GeminiService::class,$ai);
   $this->actingAs($owner)->postJson('/api/businesses/'.$business->id.'/process',['operation'=>'generate'])->assertOk();
   $business->refresh();$this->assertSame('READY',$business->workflow_status);
@@ -162,11 +173,11 @@ class WorkflowTest extends TestCase {
   $section=fn(string $id,string $type,string $heading)=>['id'=>$id,'type'=>$type,'variant'=>'split','content'=>['heading'=>$heading,'description'=>''],'factRefs'=>[],'mediaRefs'=>[]];
   $content=['websiteName'=>'Wave Coffee','theme'=>['primaryColor'=>'#6B432B','backgroundColor'=>'#FFF9F0','textColor'=>'#2A1A13','fontFamily'=>'Georgia'],'seo'=>['title'=>'Wave Coffee','description'=>'Wave Coffee in Kharghar'],'sections'=>[$section('hero','hero','Wave Coffee'),$section('about','about','About Wave Coffee'),$section('products','products','Menu'),$section('hours','hours','Opening hours')]];
   $ai=\Mockery::mock(\App\Services\GeminiService::class);
-  $ai->shouldReceive('request')->times(6)->andReturn(
+  $ai->shouldReceive('request')->times(10)->andReturn(
    ['facts'=>[['key'=>'name','value'=>'Wave Coffee','evidence'=>'Wave Coffee'],['key'=>'city','value'=>'Kharghar','evidence'=>'Kharghar']]],
    ['facts'=>[['key'=>'product:espresso','value'=>'Espresso','evidence'=>'Espresso appears on the menu.']]],
    ['facts'=>[['key'=>'hours','value'=>'Monday to Friday, 9am to 5pm','evidence'=>'Monday to Friday, 9am to 5pm']]],
-   $content,['supported'=>true,'issues'=>[]],['section'=>['content'=>['heading'=>'Coffee, your way','description'=>'']]]
+   $content,['supported'=>true,'issues'=>[]],['code'=>'<!doctype html><html><head></head><body><h1>Demo</h1></body></html>'],['code'=>'body{color:#333}'],['code'=>'document.querySelector("h1");'],['supported'=>true,'issues'=>[]],['section'=>['content'=>['heading'=>'Coffee, your way','description'=>'']]]
   );
   app()->instance(\App\Services\GeminiService::class,$ai);
   $this->actingAs($owner)->post('/api/businesses',['name'=>'Wave Coffee','city'=>'Kharghar','urls'=>['https://example.test/wave'],'files'=>[UploadedFile::fake()->create('hours.pdf',10,'application/pdf')]],['Accept'=>'application/json'])->assertCreated();

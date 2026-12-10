@@ -16,6 +16,7 @@ RUN apk add --no-cache curl icu-libs libxml2 libzip oniguruma \
     && apk add --no-cache --virtual .build-deps curl-dev icu-dev libxml2-dev libzip-dev oniguruma-dev \
     && docker-php-ext-install curl dom intl mbstring opcache pcntl pdo_mysql zip \
     && apk del .build-deps
+COPY docker/uploads.ini /usr/local/etc/php/conf.d/uploads.ini
 WORKDIR /var/www/html
 COPY . .
 COPY --from=vendor /app/vendor ./vendor

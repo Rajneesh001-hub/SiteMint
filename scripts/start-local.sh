@@ -13,4 +13,4 @@ trap 'kill "$worker_pid" 2>/dev/null || true' EXIT INT TERM
 
 echo 'SiteMint is starting at http://127.0.0.1:8000'
 echo 'Keep this Terminal open. Press Ctrl+C to stop the server and worker.'
-php artisan serve --host=127.0.0.1 --port=8000
+(cd public && php -d upload_max_filesize=10M -d post_max_size=110M -S 127.0.0.1:8000 ../vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php)

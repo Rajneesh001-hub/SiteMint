@@ -1,7 +1,7 @@
 <?php
 namespace App\Jobs;
 use App\Models\Business;
-use App\Services\{GeminiService,SafeUrlService,FactService,ContentService};
+use App\Services\{GeminiService,SafeUrlService,FactService,ContentService,CodeSiteService,DesignBriefService,FallbackSiteService,GeminiUnavailableException};
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Facades\{Storage,DB};
@@ -13,10 +13,25 @@ class ProcessBusiness implements ShouldQueue {
  public function handle(GeminiService $ai,FactService $facts):void {
   $b=Business::find($this->businessId);if(!$b)return;
   try{
+   if($this->operation==='generate_basic'){$this->storeFallback($b);return;}
    if($this->operation==='generate'){
     $b->update(['progress'=>'Designing your website']);
     if($b->conflicts()->where('status','OPEN')->exists())throw new \RuntimeException('Resolve conflicts before generation.');
     $contentService=app(ContentService::class);
+    if(($b->metadata_json['site_mode']??'business')==='creative'){
+     $brief=app(DesignBriefService::class)->brief($b);
+     $accepted=$facts->accepted($b);
+     $files=app(CodeSiteService::class)->generate($ai,$brief,$accepted,$b->media()->get(['id','alt_text'])->toArray());
+     $review=$ai->request('Audit the visible text in these generated website files. Return {"supported":true|false,"issues":["..."]}. Sample products and prices are allowed only when the brief requests samples and they are labelled as demo content. Reject unsupported real business claims. Brief: '.json_encode($brief).' Confirmed facts: '.json_encode($accepted).' Files: '.json_encode($files));
+     if(($review['supported']??false)!==true)throw new \RuntimeException('Website code needs clarification: '.(implode('; ',array_slice(array_filter($review['issues']??[],'is_string'),0,3))?:'unsupported content'));
+     preg_match('/<title[^>]*>(.*?)<\/title>/is',$files['index.html'],$titleMatch);
+     $name=mb_substr(trim($b->name?:html_entity_decode(strip_tags($titleMatch[1]??'')))?:'Your website',0,150);
+     $content=$contentService->prepareGenerated(['websiteName'=>$name,'theme'=>['primaryColor'=>'#6B432B','backgroundColor'=>'#FFF9F0','textColor'=>'#2A1A13','fontFamily'=>'Inter'],'seo'=>['title'=>$name,'description'=>mb_substr($brief,0,320)],'sections'=>[['id'=>'hero','type'=>'hero','variant'=>'split','content'=>['heading'=>$name,'description'=>''],'factRefs'=>[],'mediaRefs'=>[]]],'files'=>$files],$b);
+     $content=$contentService->validate($content,$b);
+     $previous=$b->website;
+     $b->website()->updateOrCreate(['business_id'=>$b->id],['user_id'=>$b->user_id,'name'=>$name,'slug'=>$previous?->slug??Str::slug($name).'-'.Str::lower(Str::random(8)),'draft_content_json'=>$content,'revision'=>($previous?->revision??0)+1]);
+     $b->update(['workflow_status'=>'READY','progress'=>'Website ready','error_message'=>null]);return;
+    }
     $prompt=$contentService->prompt($b);
     $content=$contentService->validate($contentService->prepareGenerated($ai->request($prompt),$b),$b);
     if($missing=$contentService->missingRequiredSections($content,$b)){
@@ -25,8 +40,23 @@ class ProcessBusiness implements ShouldQueue {
     }
     $accepted=$facts->accepted($b);
     $creative=($b->metadata_json['site_mode']??'business')==='creative';
-    $review=$ai->request(($creative?'Audit this creative website for invented real-world factual claims. Generic nonfactual marketing copy and clearly neutral editable text are allowed. Reject invented names, clients, prices, addresses, dates, reviews, ratings, statistics or contact details.':'Audit ALL factual claims in this website against confirmed facts. Be conservative.').' Return {"supported":true|false,"issues":["..."]}. Confirmed facts: '.json_encode($accepted).' Website: '.json_encode($content));
-    if(($review['supported']??false)!==true)throw new \RuntimeException('Generated content contained uncertain claims. Retry generation using more specific confirmed facts.');
+    $auditPrompt=($creative?'Audit this creative website for invented real-world factual claims. Generic nonfactual marketing copy and clearly neutral editable text are allowed. Reject invented names, clients, prices, addresses, dates, reviews, ratings, statistics or contact details.':'Audit ALL factual claims in this website against confirmed facts. Be conservative.').' Return {"supported":true|false,"issues":["..."]}. Confirmed facts: '.json_encode($accepted).' Website: ';
+    $review=$ai->request($auditPrompt.json_encode($content));
+    if(($review['supported']??false)!==true){
+     $issues=array_values(array_filter($review['issues']??[],'is_string'));
+     $b->update(['progress'=>'Removing unsupported claims']);
+     $repairPrompt=$prompt.' Revise this previous draft. Remove or rewrite every unsupported claim listed in AUDIT ISSUES. Keep confirmed facts, approved images, required sections and the visual design. Empty neutral descriptions are allowed. Do not add new factual claims. AUDIT ISSUES: '.json_encode($issues).' PREVIOUS DRAFT: '.json_encode($content);
+     $content=$contentService->validate($contentService->prepareGenerated($ai->request($repairPrompt),$b),$b);
+     if($missing=$contentService->missingRequiredSections($content,$b))throw new \RuntimeException('AI removed required website sections while correcting claims: '.implode(', ',$missing).'.');
+     $review=$ai->request($auditPrompt.json_encode($content));
+     if(($review['supported']??false)!==true){
+      $remaining=array_values(array_filter($review['issues']??[],'is_string'));
+      throw new \RuntimeException('Website needs verified details: '.(implode('; ',array_slice($remaining,0,3))?:'some claims could not be confirmed').'. Edit the business facts or design brief, then retry.');
+     }
+    }
+    $content['files']=app(CodeSiteService::class)->generate($ai,app(DesignBriefService::class)->brief($b).' Website content and design: '.json_encode($content),$accepted,$b->media()->get(['id','alt_text'])->toArray());
+    $codeReview=$ai->request('Audit the visible text in these generated website files. Return {"supported":true|false,"issues":["..."]}. For a creative demo, sample products and prices are permitted only when the user explicitly requested them and the website labels them as demo content. For a real business, reject any unsupported names, products, prices, hours, addresses, testimonials, ratings, or contact details. User brief: '.json_encode(app(DesignBriefService::class)->brief($b)).' Confirmed facts: '.json_encode($accepted).' Files: '.json_encode($content['files']));
+    if(($codeReview['supported']??false)!==true)throw new \RuntimeException('Generated website code needs more verified details: '.implode('; ',array_slice(array_filter($codeReview['issues']??[],'is_string'),0,3)));
     $name=$b->name?:$content['websiteName'];
     $previous=$b->website;
     $b->website()->updateOrCreate(['business_id'=>$b->id],['user_id'=>$b->user_id,'name'=>$name,'slug'=>$previous?->slug??Str::slug($name).'-'.Str::lower(Str::random(8)),'draft_content_json'=>$content,'revision'=>($previous?->revision??0)+1]);
@@ -65,7 +95,21 @@ class ProcessBusiness implements ShouldQueue {
    }
    $facts->detect($b);
    $b->update(['metadata_json'=>$meta,'workflow_status'=>!empty($meta['candidates'])&&!$b->selected_identity_json?'WAITING_FOR_BUSINESS_SELECTION':'WAITING_FOR_CLARIFICATION','progress'=>'Review your sources and confirm the facts']);
-  }catch(\Throwable $e){$b->update(['workflow_status'=>'FAILED','error_message'=>$e->getMessage(),'progress'=>'Action needed']);}
+  }catch(\Throwable $e){
+   if($this->operation==='generate'&&($e instanceof GeminiUnavailableException||$e instanceof \Illuminate\Http\Client\ConnectionException)){
+    try{$this->storeFallback($b);return;}catch(\Throwable $fallbackError){$e=$fallbackError;}
+   }
+   $b->update(['workflow_status'=>'FAILED','error_message'=>$e->getMessage(),'progress'=>'Action needed']);
+  }
+ }
+ private function storeFallback(Business $b):void {
+  $content=app(FallbackSiteService::class)->build($b);
+  $name=$content['websiteName'];
+  if(($b->metadata_json['site_mode']??'business')==='creative'&&!$b->name)$b->update(['name'=>$name]);
+  $previous=$b->website;
+  $b->website()->updateOrCreate(['business_id'=>$b->id],['user_id'=>$b->user_id,'name'=>$name,'slug'=>$previous?->slug??Str::slug($name).'-'.Str::lower(Str::random(8)),'draft_content_json'=>$content,'revision'=>($previous?->revision??0)+1]);
+  $meta=$b->metadata_json??[];$meta['generation_fallback']=true;
+  $b->update(['metadata_json'=>$meta,'workflow_status'=>'READY','progress'=>'Website ready from your confirmed information','error_message'=>null]);
  }
  public function failed(?\Throwable $e):void {Business::whereKey($this->businessId)->update(['workflow_status'=>'FAILED','progress'=>'Processing interrupted','error_message'=>'Processing timed out or was interrupted. Retry to continue from saved sources.']);}
 }

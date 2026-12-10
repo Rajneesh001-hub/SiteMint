@@ -36,16 +36,16 @@ class AppController {
   });return response()->json($b,201);
  }
  public function show(Business $business){$this->own($business);return $business->load('sources','facts','conflicts','website','media');}
- public function process(Request $r,Business $business){$this->own($business);$operation=$r->validate(['operation'=>'required|in:research,generate'])['operation'];
+ public function process(Request $r,Business $business){$this->own($business);$operation=$r->validate(['operation'=>'required|in:research,generate,generate_basic'])['operation'];
   DB::transaction(function()use($business,$operation){$b=Business::lockForUpdate()->findOrFail($business->id);abort_if(in_array($b->workflow_status,['RESEARCHING','GENERATING']),409,'Already processing.');
-   if($operation==='generate'){
+   if($operation!=='research'){
     abort_if($b->conflicts()->where('status','OPEN')->exists(),422,'Resolve all conflicts first.');
     abort_if($b->facts()->whereIn('status',['EXTRACTED','CONFLICTING'])->exists(),422,'Confirm or reject every fact first.');
     if(($b->metadata_json['site_mode']??'business')!=='creative')abort_unless($b->facts()->where('status','CONFIRMED')->where('fact_key','name')->exists(),422,'Confirm the business name before generating.');
     abort_if(!empty($b->metadata_json['candidates'])&&!$b->selected_identity_json,422,'Select the correct business first.');
     abort_if(!empty($b->metadata_json['research_error'])&&!($b->metadata_json['skip_research']??false),422,'Retry research or explicitly continue with your own sources.');
    }
-   $b->update(['workflow_status'=>$operation==='generate'?'GENERATING':'RESEARCHING','error_message'=>null,'progress'=>'Queued for processing']);ProcessBusiness::dispatch($b->id,$operation);
+   $meta=$b->metadata_json??[];$meta['last_operation']=$operation;$b->update(['metadata_json'=>$meta,'workflow_status'=>$operation!=='research'?'GENERATING':'RESEARCHING','error_message'=>null,'progress'=>'Queued for processing']);ProcessBusiness::dispatch($b->id,$operation);
   });return ['ok'=>true];
  }
  public function identity(Request $r,Business $business){$this->own($business);$v=$r->validate(['index'=>'required|integer|min:-1','skip_research'=>'boolean']);$meta=$business->metadata_json??[];
@@ -107,6 +107,15 @@ class AppController {
  }
  public function unpublish(Business $business){$this->own($business);$business->website()->update(['publication_status'=>'draft','published_content_json'=>null,'published_at'=>null]);return ['ok'=>true];}
  public function publicData(string $slug){$w=Website::where('slug',$slug)->where('publication_status','published')->firstOrFail();return $w->published_content_json;}
+ public function barista(Request $r){
+  $v=$r->validate(['slug'=>'required|string|max:200','message'=>'required|string|min:2|max:500']);
+  $w=Website::where('slug',$v['slug'])->firstOrFail();
+  abort_unless($w->publication_status==='published'||Auth::id()===$w->user_id,404);
+  $b=$w->business;
+  $facts=app(FactService::class)->accepted($b);
+  $result=app(GeminiService::class)->request('You are a friendly AI barista for a website. Return JSON {"answer":"..."}. Respond to the visitor request without inventing this business menu, prices, ingredients, opening hours, or contact details. If a detail is unknown, say it is not confirmed. Confirmed facts: '.json_encode($facts).' Visitor request: '.json_encode($v['message']));
+  return ['answer'=>mb_substr((string)($result['answer']??'Please ask about coffee or the confirmed menu.'),0,1000)];
+ }
  public function publicPage(string $slug){$w=Website::where('slug',$slug)->where('publication_status','published')->firstOrFail();return view('app',['seoTitle'=>$w->published_content_json['content']['seo']['title'],'seoDescription'=>$w->published_content_json['content']['seo']['description']]);}
  public function media(Media $media){$allowed=Auth::id()===Business::findOrFail($media->business_id)->user_id;
   if(!$allowed){$w=Website::where('business_id',$media->business_id)->where('publication_status','published')->first();foreach($w?->published_content_json['content']['sections']??[] as $s)if(in_array($media->id,$s['mediaRefs'],true))$allowed=true;}
